@@ -1,0 +1,33 @@
+{
+  "job_count": [1, 64],
+  "deadline_ms": [1, 300000],
+  "domain_id": [0, 232],
+  "ros_name_pattern": "^/?[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*$",
+  "ros_frame_pattern": "^[A-Za-z_][A-Za-z0-9_/]*$",
+  "qos_profiles": {
+    "default": "Default for publishers/subscribers",
+    "sensor_data": "Sensor Data",
+    "system_default": "System Default",
+    "services": "Services"
+  },
+  "camera_types": ["rgb", "rgb_h264", "depth", "depth_pcl", "instance_segmentation", "semantic_segmentation", "bbox_2d_tight", "bbox_2d_loose", "bbox_3d"],
+  "lidar_types": ["laser_scan", "point_cloud"],
+  "max_results": [1, 250],
+  "time_step": [0.0001, 1.0],
+  "time_step_tolerance": {"rel_tol": 0.000005, "abs_tol": 1e-9},
+  "motion_timeout_ms": [1, 120000],
+  "max_iterations": [1, 100000],
+  "human_count": [1, 25],
+  "seed": [0, 4294967295],
+  "navmesh_frames": [1, 10000],
+  "navmesh_timeout_seconds": [1, 240],
+  "sdg_frames": [1, 1000],
+  "sdg_resolution": [1, 4096],
+  "sdg_annotations": ["rgb", "semantic_segmentation", "instance_segmentation", "instance_id_segmentation"],
+  "max_randomizers": 32,
+  "rt_subframes": [1, 64],
+  "delta_time": [0, 1],
+  "post_delete_updates": [1, 240],
+  "inline_max_bytes": [1, 4194304],
+  "joint_drive": [0, 3.4028234663852886e38]
+}

@@ -1,5 +1,9 @@
 # Security Policy
 
+## Dynamic tool discovery
+
+`progressive` keeps selection and plan state per MCP session. Treat every published tool as potentially reachable by an authorized client, even if it is absent from the initial list. Enforce access rules on each actual call. Review the exact action, target and arguments before approving a change. Keep script execution restricted. Never put credentials in a plan, trace or diagnostic report. See the [call contract](docs/reference/CALL_CONTRACT.md).
+
 ## Supported Versions
 
 | Version | Supported          |
@@ -13,7 +17,7 @@ We take the security of Isaac Sim MCP Server seriously. If you believe you have 
 
 **Please do not report security vulnerabilities through public GitHub issues.**
 
-Instead, please use [GitHub's private vulnerability reporting](https://github.com/whats2000/isaacsim-mcp-server/security/advisories/new) to submit your report.
+Instead, please use [GitHub's private vulnerability reporting](https://github.com/Tim0320/isaacsim-mcp-server/security/advisories/new) to submit your report.
 
 ### What to Include
 

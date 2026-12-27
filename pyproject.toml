@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "isaacsim-mcp-server"
 dynamic = ["version"]
-description = "Control NVIDIA Isaac Sim robotics simulator through MCP -- 41 tools for scene management, robot control, sensors, and simulation"
+description = "Control NVIDIA Isaac Sim 5.1.0 - 6.0.1 through MCP for scenes, robots, sensors, assets, ROS 2, Replicator, and simulation"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
@@ -27,20 +27,22 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 dependencies = [
-    "mcp[cli]",
+    "jsonschema>=4.20",
+    "mcp[cli]>=1.28.1,<2",
 ]
 
 [dependency-groups]
 dev = [
     "pre-commit",
-    "ruff",
+    "ruff==0.16.1",  # keep in sync with CI and .pre-commit-config.yaml
     "pytest",
+    "tomli>=2; python_version < '3.11'",
 ]
 
 [project.urls]
-Homepage = "https://github.com/whats2000/isaacsim-mcp-server"
-Repository = "https://github.com/whats2000/isaacsim-mcp-server"
-Issues = "https://github.com/whats2000/isaacsim-mcp-server/issues"
+Homepage = "https://github.com/Tim0320/isaacsim-mcp-server"
+Repository = "https://github.com/Tim0320/isaacsim-mcp-server"
+Issues = "https://github.com/Tim0320/isaacsim-mcp-server/issues"
 
 [project.scripts]
 isaacsim-mcp-server = "isaac_mcp.server:main"
@@ -48,8 +50,23 @@ isaacsim-mcp-server = "isaac_mcp.server:main"
 [tool.hatch.version]
 path = "isaac_mcp/__init__.py"
 
+[tool.pytest.ini_options]
+pythonpath = ["isaac.sim.mcp_extension"]
+markers = [
+    "unit: pure tests that do not require Isaac Sim or a socket",
+    "contract: MCP schema and public tool contract tests",
+    "offline_adapter: adapter and handler tests using runtime stubs or mocks",
+    "live: tests that connect to a running Isaac Sim instance",
+    "destructive: live tests that may replace or mutate a stage",
+    "windows_launcher: Windows PowerShell launcher tests",
+    "unix_launcher: Unix Bash launcher tests",
+]
+
 [tool.hatch.build.targets.sdist]
-include = ["isaac_mcp/"]
+include = ["isaac_mcp/", "isaac.sim.mcp_extension/config/tool_limits.json"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["isaac_mcp"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"isaac.sim.mcp_extension/config/tool_limits.json" = "isaac_mcp/tool_limits.json"

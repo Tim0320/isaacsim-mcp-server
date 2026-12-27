@@ -98,8 +98,10 @@ for mod_name, mod in list(__import__(\"sys\").modules.items()):
                     pass
 importlib.invalidate_caches()
 
+import isaac_sim_mcp_extension.adapters.version as version_mod
 import isaac_sim_mcp_extension.adapters.base as base_mod
 import isaac_sim_mcp_extension.adapters.v5 as v5_mod
+import isaac_sim_mcp_extension.adapters.v6 as v6_mod
 import isaac_sim_mcp_extension.adapters as adapters_init
 import isaac_sim_mcp_extension.handlers.robots as robots_mod
 import isaac_sim_mcp_extension.handlers.scene as scene_mod
@@ -108,13 +110,17 @@ import isaac_sim_mcp_extension.handlers.assets as assets_mod
 import isaac_sim_mcp_extension.handlers.simulation as simulation_mod
 import isaac_sim_mcp_extension.handlers.sensors as sensors_mod
 import isaac_sim_mcp_extension.handlers.materials as materials_mod
+import isaac_sim_mcp_extension.handlers.controllers as controllers_mod
+import isaac_sim_mcp_extension.handlers.motion as motion_mod
 import isaac_sim_mcp_extension.handlers.lighting as lighting_mod
 import isaac_sim_mcp_extension.handlers.graphs as graphs_mod
 import isaac_sim_mcp_extension.handlers as handlers_init
 
 # Reload adapter layer first, then handlers, then __init__ modules
+importlib.reload(version_mod)
 importlib.reload(base_mod)
 importlib.reload(v5_mod)
+importlib.reload(v6_mod)
 importlib.reload(adapters_init)
 importlib.reload(robots_mod)
 importlib.reload(scene_mod)
@@ -123,6 +129,8 @@ importlib.reload(assets_mod)
 importlib.reload(simulation_mod)
 importlib.reload(sensors_mod)
 importlib.reload(materials_mod)
+importlib.reload(controllers_mod)
+importlib.reload(motion_mod)
 importlib.reload(lighting_mod)
 importlib.reload(graphs_mod)
 importlib.reload(handlers_init)

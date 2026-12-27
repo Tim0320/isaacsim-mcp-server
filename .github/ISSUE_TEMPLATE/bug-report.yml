@@ -7,7 +7,7 @@ body:
       value: |
         Thanks for taking the time to fill out this bug report!
 
-        Before you submit, please search the [existing issues](https://github.com/whats2000/isaacsim-mcp-server/issues) to make sure this hasn't been reported already.
+        Before you submit, please search the [existing issues](https://github.com/Tim0320/isaacsim-mcp-server/issues) to make sure this hasn't been reported already.
 
   - type: textarea
     id: system-info

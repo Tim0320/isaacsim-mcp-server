@@ -24,8 +24,8 @@ Thank you for your interest in contributing to Isaac Sim MCP Server! We welcome 
 1. Fork the repository and clone your fork:
 
    ```bash
-   git clone https://github.com/<your-username>/isaacsim-mcp-server.git
-   cd isaacsim-mcp-server
+   git clone https://github.com/<your-username>/IsaacSim-MCP.git
+   cd IsaacSim-MCP
    ```
 
 2. Install dependencies:
@@ -51,13 +51,13 @@ uv run ruff format .
 
 ## Did You Find a Bug?
 
-- **Ensure the bug was not already reported** by searching the existing [GitHub Issues](https://github.com/whats2000/isaacsim-mcp-server/issues).
-- If you cannot find an open issue addressing the problem, [open a new one](https://github.com/whats2000/isaacsim-mcp-server/issues/new/choose). Use the **Bug Report** template and fill in as much detail as possible.
+- **Ensure the bug was not already reported** by searching the existing [GitHub Issues](https://github.com/Tim0320/isaacsim-mcp-server/issues).
+- If you cannot find an open issue addressing the problem, [open a new one](https://github.com/Tim0320/isaacsim-mcp-server/issues/new/choose). Use the **Bug Report** template and fill in as much detail as possible.
 
 ## Do You Want to Request a Feature?
 
-- Check the [existing feature requests](https://github.com/whats2000/isaacsim-mcp-server/issues?q=label%3A%22Feature+request%22) to see if someone has already proposed it.
-- If not, [open a new feature request](https://github.com/whats2000/isaacsim-mcp-server/issues/new/choose) using the **Feature Request** template.
+- Check the [existing feature requests](https://github.com/Tim0320/isaacsim-mcp-server/issues?q=label%3A%22Feature+request%22) to see if someone has already proposed it.
+- If not, [open a new feature request](https://github.com/Tim0320/isaacsim-mcp-server/issues/new/choose) using the **Feature Request** template.
 
 ## Create a Pull Request
 
@@ -111,24 +111,35 @@ uv run ruff format .
 ## Project Structure
 
 ```
-isaacsim-mcp-server/
-├── isaac_mcp/              # Main MCP server package
-│   └── tools/              # Tool implementations (9 categories)
-├── isaac.sim.mcp_extension/ # Isaac Sim extension module
-├── tests/                  # Test suite
-├── scripts/                # Setup and run scripts
-└── docs/                   # Documentation
+IsaacSim-MCP/
+├── ARCHITECTURE.md          # Runtime chain and layer ownership
+├── isaac_mcp/               # Python MCP server and source tool registry
+├── isaac.sim.mcp_extension/ # Isaac Sim runtime extension, handlers, adapters
+├── .agents/                 # Project skill and routed 1.x-6.x references
+├── docs/
+│   ├── getting-started/     # Install and first connection
+│   ├── concepts/            # Shared protocol and lifecycle models
+│   ├── reference/           # Current API and capability contracts
+│   ├── development/         # Test and release procedures
+│   └── research/            # Dated tasks and evidence snapshots
+├── scripts/                 # Launchers, generators, and guarded verifiers
+└── tests/                   # Offline, contract, launcher, and opt-in live tests
 ```
 
 ## Adding a New Tool
+
+For [progressive discovery](docs/reference/PROGRESSIVE_DISCLOSURE.md), assign each canonical tool to exactly one group in `isaac_mcp/disclosure/catalog.py`. Review read-only exceptions explicitly. Define applicable selectors in `schemas.py` and check cross-field constraints in `plan.py`. Test the selected schema, stale arguments and failure paths. Keep the previous alias mapping in `tool_profiles.py` consistent with the [migration table](docs/reference/TOOL_PROFILES.md).
+
+Regenerate the fixed and progressive inventories with `python scripts/generate_tool_inventory.py` and `python scripts/generate_disclosure_inventory.py`. Run both with `--check` and follow the [read-only MCP test](docs/development/LIVE_TEST_HARNESS.md).
 
 If you're adding a new MCP tool:
 
 1. Create or update the appropriate file in `isaac_mcp/tools/`.
 2. Follow the existing tool patterns for consistency.
 3. Add tests for your new tool.
-4. Verify the tool works in a running Isaac Sim instance using `scripts/dev_mcp_server.sh` for hot-reload.
-5. Update the documentation to reflect the new capability.
+4. Run `scripts/generate_tool_inventory.py` and commit the generated reference.
+5. Verify the tool works in a guarded scratch Stage when the change affects live behavior.
+6. Update the relevant contract and migration documentation. Do not hand-maintain a tool count in README or package metadata.
 
 ## License
 
@@ -136,6 +147,6 @@ By contributing, you agree that your contributions will be licensed under the [M
 
 ## Questions?
 
-If you have questions about contributing, feel free to open a [Discussion](https://github.com/whats2000/isaacsim-mcp-server/discussions) or an issue.
+If you have questions about contributing, feel free to open a [Discussion](https://github.com/Tim0320/isaacsim-mcp-server/discussions) or an issue.
 
 Thank you for helping improve Isaac Sim MCP Server!

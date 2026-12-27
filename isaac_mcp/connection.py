@@ -29,12 +29,28 @@ import json
 import logging
 import os
 import socket
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
+
+from isaac_mcp.command_context import command_id_var, idempotency_key_var
+from isaac_mcp.responses import normalize_response
+from isaac_mcp.runtime_status import IsaacRuntimeUnavailableError, get_runtime_status
 
 logger = logging.getLogger("IsaacMCPServer")
 
 DEFAULT_PORT = 8766
+DEFAULT_TIMEOUT_SECONDS = 300.0
+DEFAULT_MAX_REQUEST_BYTES = 1024 * 1024
+DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+def _positive_env_number(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, default))
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
 
 
 @dataclass
@@ -50,9 +66,48 @@ class IsaacConnection:
 
     sock: Optional[socket.socket] = field(default=None, repr=False)
 
+    def _peer_is_gone(self) -> bool:
+        """True when the cached socket's peer has already closed it.
+
+        This connection outlives the Isaac Sim process it was dialled to: the
+        MCP server keeps running across Kit restarts, so `self.sock` routinely
+        refers to a Kit that has exited. Peeking without consuming distinguishes
+        "nothing to read yet" (BlockingIOError — healthy idle socket) from "FIN
+        received" (b"" — peer gone).
+
+        Checked *before* sending rather than retrying after a failure, because a
+        retry cannot tell whether Isaac already executed the command; replaying
+        a create_robot or a delete would be worse than the error it fixes.
+        """
+        if self.sock is None:
+            return True
+        previous_timeout = self.sock.gettimeout()
+        try:
+            # settimeout(0) — not MSG_DONTWAIT alone. send_command leaves a 300s
+            # timeout on the socket, and CPython waits for readability using that
+            # timeout before issuing the syscall, so the flag alone would block
+            # for five minutes on a healthy idle connection instead of answering
+            # immediately. Non-blocking mode makes the probe unconditionally cheap.
+            self.sock.settimeout(0)
+            return self.sock.recv(1, socket.MSG_PEEK) == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            return True
+        finally:
+            try:
+                self.sock.settimeout(previous_timeout)
+            except OSError:
+                pass
+
     def connect(self) -> bool:
         if self.sock:
-            return True
+            if not self._peer_is_gone():
+                return True
+            # Isaac Sim restarted under us — drop the dead socket and redial so
+            # the caller does not eat a spurious "connection closed" error.
+            logger.info("Cached Isaac connection is stale; reconnecting")
+            self.disconnect()
         try:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self.sock.connect((self.host, self.port))
@@ -74,58 +129,111 @@ class IsaacConnection:
 
     def receive_full_response(self, sock: socket.socket, buffer_size: int = 16384) -> bytes:
         chunks = []
-        sock.settimeout(300.0)
+        timed_out = False
+        timeout_seconds = _positive_env_number("ISAAC_MCP_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
+        max_response_bytes = int(_positive_env_number("ISAAC_MCP_MAX_RESPONSE_BYTES", DEFAULT_MAX_RESPONSE_BYTES))
+        sock.settimeout(timeout_seconds)
         try:
             while True:
                 try:
                     chunk = sock.recv(buffer_size)
                     if not chunk:
                         if not chunks:
-                            raise Exception("Connection closed before receiving any data")
+                            raise ConnectionError("Connection closed before receiving any data")
                         break
                     chunks.append(chunk)
+                    if sum(len(item) for item in chunks) > max_response_bytes:
+                        raise ValueError(f"Isaac response exceeds {max_response_bytes} bytes")
                     try:
                         data = b"".join(chunks)
                         json.loads(data.decode("utf-8"))
                         return data
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, UnicodeDecodeError):
                         continue
                 except socket.timeout:
+                    timed_out = True
                     break
                 except (ConnectionError, BrokenPipeError, ConnectionResetError):
                     raise
         except socket.timeout:
-            pass
+            timed_out = True
 
         if chunks:
             data = b"".join(chunks)
             try:
                 json.loads(data.decode("utf-8"))
                 return data
-            except json.JSONDecodeError:
-                raise Exception("Incomplete JSON response received")
-        raise Exception("No data received")
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                if timed_out:
+                    raise TimeoutError("Timeout waiting for complete Isaac response")
+                raise ConnectionError("Incomplete JSON response received")
+        if timed_out:
+            raise TimeoutError("Timeout waiting for Isaac response")
+        raise ConnectionError("No data received")
 
-    def send_command(self, command_type: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        if not self.sock and not self.connect():
-            raise ConnectionError("Not connected to Isaac")
+    def send_command(
+        self,
+        command_type: str,
+        params: Optional[Dict[str, Any]] = None,
+        *,
+        command_id: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        command_id = str(command_id or command_id_var.get() or uuid.uuid4())
+        # connect() also validates a cached socket, so always route through it.
+        if not self.connect():
+            raise IsaacRuntimeUnavailableError(
+                get_runtime_status(host=self.host, port=self.port),
+                command_id=command_id,
+            )
 
-        command = {"type": command_type, "params": params or {}}
+        command = {"type": command_type, "params": params or {}, "command_id": command_id}
+        effective_key = idempotency_key or idempotency_key_var.get()
+        if effective_key is not None:
+            command["idempotency_key"] = str(effective_key)
         try:
-            self.sock.sendall(json.dumps(command).encode("utf-8"))
-            self.sock.settimeout(300.0)
+            encoded_command = json.dumps(command).encode("utf-8")
+            max_request_bytes = int(_positive_env_number("ISAAC_MCP_MAX_REQUEST_BYTES", DEFAULT_MAX_REQUEST_BYTES))
+            if len(encoded_command) > max_request_bytes:
+                return normalize_response(
+                    {
+                        "status": "error",
+                        "code": "REQUEST_TOO_LARGE",
+                        "message": f"Request exceeds {max_request_bytes} bytes",
+                    },
+                    command_id=command_id,
+                )
+            self.sock.sendall(encoded_command)
+            self.sock.settimeout(_positive_env_number("ISAAC_MCP_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS))
             response_data = self.receive_full_response(self.sock)
             response = json.loads(response_data.decode("utf-8"))
 
-            if response.get("status") == "error":
-                raise Exception(response.get("message", "Unknown error from Isaac"))
-            return response.get("result", {})
-        except socket.timeout:
+            # Schema 1.0 responses are passed through. Older extensions used
+            # {status, result}; normalize those during rolling upgrades.
+            if "result" in response:
+                legacy_result = response.get("result") or {
+                    "status": response.get("status", "error"),
+                    "message": response.get("message", "Unknown error from Isaac"),
+                }
+                return normalize_response(legacy_result, command_id=command_id)
+            return normalize_response(response, command_id=command_id)
+        except (socket.timeout, TimeoutError) as e:
             self.sock = None
-            raise Exception("Timeout waiting for Isaac response")
+            return normalize_response(
+                {
+                    "status": "timeout",
+                    "code": "TIMEOUT",
+                    "message": str(e) or "Timeout waiting for Isaac response",
+                    "data": {"runtime": {"command_delivery": "unknown"}},
+                },
+                command_id=command_id,
+            )
         except (ConnectionError, BrokenPipeError, ConnectionResetError) as e:
             self.sock = None
-            raise Exception(f"Connection to Isaac lost: {e}")
+            status = get_runtime_status(host=self.host, port=self.port)
+            status["command_delivery"] = "unknown"
+            status["transport_error"] = str(e)[:512]
+            raise IsaacRuntimeUnavailableError(status, command_id=command_id) from e
         except json.JSONDecodeError as e:
             self.sock = None
             raise Exception(f"Invalid response from Isaac: {e}")
@@ -142,10 +250,11 @@ def get_isaac_connection() -> IsaacConnection:
     global _isaac_connection
     if _isaac_connection is not None:
         return _isaac_connection
-    _isaac_connection = IsaacConnection(host="localhost")
+    _isaac_connection = IsaacConnection(host=os.getenv("ISAAC_MCP_HOST", "127.0.0.1"))
     if not _isaac_connection.connect():
+        status = get_runtime_status(host=_isaac_connection.host, port=_isaac_connection.port)
         _isaac_connection = None
-        raise Exception("Could not connect to Isaac. Make sure the Isaac addon is running.")
+        raise IsaacRuntimeUnavailableError(status, command_id=command_id_var.get())
     return _isaac_connection
 
 

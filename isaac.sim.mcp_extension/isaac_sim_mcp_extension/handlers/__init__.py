@@ -37,7 +37,51 @@ def register_all_handlers(registry: Dict[str, Any], adapter: IsaacAdapterBase) -
         registry: Dict mapping command type strings to handler callables.
         adapter: IsaacAdapterBase instance for version-specific API calls.
     """
-    from . import assets, graphs, lighting, materials, objects, robots, scene, sensors, simulation
+    from . import (
+        artifacts,
+        assets,
+        capabilities,
+        controllers,
+        graphs,
+        humans,
+        lighting,
+        materials,
+        motion,
+        objects,
+        physics,
+        replicator,
+        robots,
+        ros2,
+        scene,
+        sensors,
+        simulation,
+        stage_composition,
+    )
 
-    for module in [scene, objects, lighting, robots, sensors, materials, assets, simulation, graphs]:
+    for module in [
+        capabilities,
+        controllers,
+        artifacts,
+        scene,
+        stage_composition,
+        objects,
+        physics,
+        replicator,
+        ros2,
+        humans,
+        lighting,
+        robots,
+        motion,
+        sensors,
+        materials,
+        assets,
+        simulation,
+        graphs,
+    ]:
         module.register(registry, adapter)
+
+    # Register last so the job router can safely delegate to the completed
+    # command registry without allowing recursive job commands.
+    from . import jobs
+
+    jobs.register(registry, adapter)

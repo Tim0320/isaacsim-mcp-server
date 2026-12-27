@@ -21,7 +21,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Integration tests for all MCP tools against a running Isaac Sim instance.
+r"""Integration tests for all MCP tools against a running Isaac Sim instance.
 
 Prerequisites:
     1. Isaac Sim 5.1.0 must be running with the MCP extension enabled:
@@ -30,12 +30,18 @@ Prerequisites:
 
     2. The extension must be listening on localhost:8766
 
-Run:
+Run only on a disposable stage:
+    set ISAAC_MCP_ALLOW_LEGACY_CLEAR_SCENE=I_UNDERSTAND_THIS_CLEARS_THE_STAGE
+    set ISAAC_MCP_SCRATCH_ROOT=C:\scratch
+    set ISAAC_MCP_SCRATCH_STAGE_PATH=C:\scratch\isaacsim-mcp-live.usda
     pytest tests/test_integration.py -v
     pytest tests/test_integration.py -v -k "scene"     # run only scene tests
     pytest tests/test_integration.py -v -k "robot"      # run only robot tests
 
 All tests are skipped automatically if Isaac Sim is not reachable.
+They are also refused unless the connected stage path exactly matches the
+explicit scratch path.  New live coverage belongs in the namespace-safe
+scratch harness; this legacy file remains for historical regression coverage.
 """
 
 from __future__ import annotations
@@ -52,6 +58,9 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from isaac_mcp.connection import IsaacConnection
+from isaac_mcp.live_testing import ScratchStageGuardError, require_legacy_clear_stage
+
+pytestmark = [pytest.mark.live, pytest.mark.destructive]
 
 # ── Fixtures ──────────────────────────────────────────────
 
@@ -80,6 +89,11 @@ def conn() -> IsaacConnection:
     c = IsaacConnection(host="localhost", port=8766)
     if not c.connect():
         pytest.skip("Could not connect to Isaac Sim")
+    try:
+        require_legacy_clear_stage(c)
+    except ScratchStageGuardError as exc:
+        c.disconnect()
+        pytest.skip(str(exc))
     yield c
     c.disconnect()
 
@@ -101,8 +115,7 @@ class TestSceneTools:
     def test_get_scene_info(self, conn: IsaacConnection) -> None:
         resp = send(conn, "scene.get_info")
         assert resp["status"] == "success", f"Failed: {resp}"
-        result = resp["result"]
-        assert result["status"] == "success"
+        result = resp["data"]
         assert "assets_root_path" in result
         assert "stage_path" in result
 
@@ -113,7 +126,7 @@ class TestSceneTools:
     def test_list_prims(self, conn: IsaacConnection) -> None:
         resp = send(conn, "scene.list_prims", {"root_path": "/"})
         assert resp["status"] == "success", f"Failed: {resp}"
-        result = resp["result"]
+        result = resp["data"]
         assert "prims" in result
 
     def test_get_prim_info(self, conn: IsaacConnection) -> None:
@@ -121,7 +134,7 @@ class TestSceneTools:
         send(conn, "objects.create", {"object_type": "Cube", "prim_path": "/World/TestInfoCube"})
         resp = send(conn, "scene.get_prim_info", {"prim_path": "/World/TestInfoCube"})
         assert resp["status"] == "success", f"Failed: {resp}"
-        result = resp["result"]
+        result = resp["data"]
         assert result["path"] == "/World/TestInfoCube"
 
     def test_clear_scene(self, conn: IsaacConnection) -> None:
@@ -145,7 +158,7 @@ class TestObjectTools:
             },
         )
         assert resp["status"] == "success", f"Failed: {resp}"
-        result = resp["result"]
+        result = resp["data"]
         assert result["prim_path"] == "/World/TestCube"
 
     def test_create_sphere(self, conn: IsaacConnection) -> None:
@@ -311,9 +324,13 @@ class TestRobotTools:
     def test_list_available_robots(self, conn: IsaacConnection) -> None:
         resp = send(conn, "robots.list")
         assert resp["status"] == "success", f"Failed: {resp}"
-        result = resp["result"]
+        result = resp["data"]
         robots = result["robots"]
-        assert "franka" in robots
+        # Keys come from the asset directory names, which differ per Isaac Sim
+        # version: 5.1 ships the Franka arms under FrankaRobotics/ as
+        # frankapanda, frankafr3, frankaemika and factoryfranka, with no bare
+        # "franka" entry. create_robot("franka") still resolves by fuzzy match.
+        assert any(key.startswith("franka") for key in robots), f"no franka* robot in {sorted(robots)[:20]}"
         assert "g1" in robots
         assert "go1" in robots
         assert "jetbot" in robots
@@ -521,6 +538,11 @@ class TestSimulationTools:
         assert resp["status"] == "success", f"Failed: {resp}"
 
     def test_step(self, conn: IsaacConnection) -> None:
+        # Stepping is only valid on a frozen timeline and is refused by design
+        # while one is free-running. test_play leaves the timeline playing, so
+        # freeze it here rather than inheriting whatever the previous test left
+        # behind — this test passed alone and failed in suite order otherwise.
+        send(conn, "simulation.stop")
         resp = send(conn, "simulation.step", {"num_steps": 10})
         assert resp["status"] == "success", f"Failed: {resp}"
 

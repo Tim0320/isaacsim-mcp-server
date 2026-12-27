@@ -24,15 +24,60 @@
 """Simulation control MCP tools."""
 
 import json
-from typing import TYPE_CHECKING, Callable, List, Optional
+import math
+from typing import TYPE_CHECKING, Callable, List, Literal, Optional
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import StrictBool
 
 if TYPE_CHECKING:
     from isaac_mcp.connection import IsaacConnection
 
 
+def _physics_json(response: dict) -> str:
+    """USD defaults can yield non-finite gravity. Keep both MCP transports strict JSON."""
+    invalid = False
+
+    def clean(obj):
+        nonlocal invalid
+        if isinstance(obj, dict):
+            return {k: clean(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [clean(v) for v in obj]
+        if isinstance(obj, float) and not math.isfinite(obj):
+            invalid = True
+            return None
+        return obj
+
+    result = clean(response)
+    if invalid:
+        result["warnings"] = [
+            *(result.get("warnings") or []),
+            "Non-finite physics values are unavailable and reported as null.",
+        ]
+    return json.dumps(result, allow_nan=False, indent=2)
+
+
 def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]") -> None:
+
+    @mcp.tool("runtime_control")
+    def runtime_control(action: Literal["restart"], save: StrictBool, save_path: Optional[str] = None) -> str:
+        """Restart Isaac Sim while stopped. Saved stages are not automatically opened. Check get_capabilities for a new PID and stage_available before continuing.
+
+        Args:
+            action: Restart the Kit application, ending the current session.
+            save: True saves the USD before restart. False discards unsaved changes.
+            save_path: Null or omitted saves in place, or generates a file for an unnamed stage. Otherwise use a new absolute local USD path.
+        """
+        if action != "restart" or type(save) is not bool or (not save and save_path is not None):
+            return json.dumps(
+                {
+                    "status": "error",
+                    "code": "INVALID_ARGUMENT",
+                    "message": "Use restart with an explicit save boolean. A path requires save=true.",
+                }
+            )
+        return json.dumps(get_connection().send_command("simulation.restart", {"save": save, "save_path": save_path}))
 
     @mcp.tool("play_simulation")
     def play_simulation() -> str:
@@ -56,7 +101,11 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
 
     @mcp.tool("stop_simulation")
     def stop_simulation() -> str:
-        """Stop the physics simulation."""
+        """Stop the physics simulation and reset to spawn state.
+
+        Resets articulations and rigid bodies to their spawn pose (the state
+        captured at first Play), like the Isaac UI Stop button. Call this to
+        return the scene to a clean starting point before another run."""
         try:
             conn = get_connection()
             result = conn.send_command("simulation.stop")
@@ -68,13 +117,19 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
     def step_simulation(
         num_steps: int = 1, observe_prims: Optional[List[str]] = None, observe_joints: Optional[List[str]] = None
     ) -> str:
-        """Step the simulation forward by N frames, then observe prim and joint states.
+        """Advance the simulation by N physics frames on a paused or stopped timeline.
 
-        This is the primary tool for debugging robot behavior. Use it instead of
-        play_simulation + sleep + execute_script. The observe parameters let you
-        inspect positions, velocities, and joint states in a single call.
+        Physics initialization can advance bodies before the counted steps.
+        Use the first observation as a baseline for frame-by-frame comparisons
+        and take a new baseline after a stop or stage change.
 
-        Typical debug loop:
+        Do NOT call play_simulation before or during the debug loop; step is for
+        a frozen timeline. If the timeline is already playing, step returns an
+        error (a free run cannot be counted frame-by-frame). Use play_simulation
+        ONLY for a final continuous run / ScriptNode-driven demo, never for
+        debugging.
+
+        Typical debug loop (no play):
           1. set_joint_positions to command the robot
           2. step_simulation with observe_prims and observe_joints
           3. get_joint_config if drives are not tracking correctly
@@ -102,12 +157,21 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
     def set_physics_params(
         gravity: Optional[List[float]] = None, time_step: Optional[float] = None, gpu_enabled: Optional[bool] = None
     ) -> str:
-        """Configure physics engine parameters.
+        """Atomically configure Isaac Sim 6 PhysX scene parameters.
+
+        The timeline must be stopped. ``time_step`` must be within
+        [0.0001, 1.0] seconds and map to an integer PhysX steps-per-second
+        value (for example, 1/60 or 1/120). Isaac Sim's Stage time codes and
+        minimum simulation frame-rate are synchronized to that rate. Enabling GPU physics selects GPU
+        dynamics and GPU broadphase; disabling it selects MBP broadphase.
+        This does not change the launcher-controlled physics GPU ordinal.
+        Success includes both USD and runtime read-back; failed application is
+        rolled back as one transaction.
 
         Args:
             gravity: Gravity vector [x, y, z].
             time_step: Physics time step in seconds.
-            gpu_enabled: Enable GPU-accelerated physics.
+            gpu_enabled: Enable or disable GPU dynamics and matching broadphase.
         """
         try:
             conn = get_connection()
@@ -119,34 +183,71 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
             if gpu_enabled is not None:
                 params["gpu_enabled"] = gpu_enabled
             result = conn.send_command("simulation.set_physics", params)
-            return json.dumps(result, indent=2)
+            return _physics_json(result)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @mcp.tool("get_physics_params")
+    def get_physics_params() -> str:
+        """Read USD and runtime PhysX settings without creating or modifying a PhysicsScene."""
+        try:
+            return _physics_json(get_connection().send_command("simulation.get_physics_params"))
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
 
     @mcp.tool("get_isaac_logs")
-    def get_isaac_logs(clear: bool = True, count: int = 100) -> str:
-        """Diagnostic tool: get recent warnings and errors from the Isaac Sim console.
+    def get_isaac_logs(
+        clear: bool = False,
+        count: int = 100,
+        since_last_play: bool = True,
+        filter_command_id: Optional[str] = None,
+        severity: Optional[str] = None,
+        source: Optional[str] = None,
+    ) -> str:
+        """Diagnostic tool: recent WARN/ERROR logs plus captured print() output.
 
-        Call this after any tool returns an error, after simulation behavior is unexpected,
-        or after execute_script / reload_script fails. Helps diagnose physics warnings,
-        collision issues, and script errors that are not surfaced in tool responses.
+        Captures carb.log_*/omni.log WARN+ERROR and stdout from execute_script /
+        reload_script (tagged [PRINT]). Plain print() outside those captured
+        contexts may not appear.
+
+        Defaults are agent-friendly: non-destructive (clear=False) and scoped to
+        the current run (since_last_play=True) so you see logs from what you just
+        did, not stale entries from previous runs.
+
+        count limits returned entries; the Kit log suffix can be read in full
+        before that limit is applied, so memory usage is not bounded by count.
 
         Args:
-            clear: Clear the log buffer after reading. Default True.
+            clear: If True, empty the buffer after reading. Default False.
             count: Maximum number of log entries to return.
+            since_last_play: If True (default), return only entries since the last
+                timeline Play. Set False for the full buffer.
+            filter_command_id: Return only structured records for this command.
+            severity: Optional structured-record severity filter.
+            source: Optional structured-record source filter (for example kit or dispatcher).
         """
         try:
             conn = get_connection()
-            result = conn.send_command("simulation.get_logs", {"clear": clear, "count": count})
+            result = conn.send_command(
+                "simulation.get_logs",
+                {
+                    "clear": clear,
+                    "count": count,
+                    "since_last_play": since_last_play,
+                    "filter_command_id": filter_command_id,
+                    "severity": severity,
+                    "source": source,
+                },
+            )
             return json.dumps(result, indent=2)
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
 
     @mcp.tool("get_simulation_state")
     def get_simulation_state() -> str:
-        """Get the current simulation state including timeline status (playing/stopped/paused),
-        simulation time, and physics dt. Call this to verify the simulation is running before
-        using step_simulation."""
+        """Get the current simulation state: timeline status (playing/stopped/paused),
+        simulation time, and physics dt. step_simulation does NOT require a running
+        timeline — do not play just to step."""
         try:
             conn = get_connection()
             result = conn.send_command("simulation.get_state")
@@ -159,6 +260,9 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
         """Diagnostic tool: get physics state for a prim.
 
         Returns rigid body status, mass, velocities, kinematic flag, and collision info.
+        Velocity units: linear_velocity in m/s, angular_velocity in rad/s.
+        Velocities are only non-zero once the simulation has advanced — step the
+        simulation (or play) before reading them.
         Call this when:
         - Objects fall through the ground (check collision enabled)
         - Objects don't move when expected (check is_kinematic, mass)
@@ -195,7 +299,13 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
             return json.dumps({"status": "error", "message": str(e)})
 
     @mcp.tool("execute_script")
-    def execute_script(code: str, cwd: Optional[str] = None) -> str:
+    def execute_script(
+        code: str,
+        cwd: Optional[str] = None,
+        timeout_s: Optional[float] = None,
+        max_output_bytes: Optional[int] = None,
+        allow_background: bool = False,
+    ) -> str:
         """Escape hatch: execute arbitrary Python code in Isaac Sim.
 
         PREFER named tools over this for: reading/setting joints (set_joint_positions,
@@ -203,8 +313,17 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
         get_joint_config), stepping simulation (step_simulation), and checking logs
         (get_isaac_logs).
 
-        USE this for: operations no named tool covers, such as creating Action Graphs,
-        computing IK, setting up physics callbacks, or configuring advanced USD properties.
+        USE this only for a trusted operation that no named tool covers. Execution
+        is policy-gated, cooperatively timed, output-bounded, cwd-restricted, and
+        audited by code hash. Background scheduling is denied unless both the
+        request and administrator policy explicitly opt in.
+
+        CAUTION: touching an articulation controlled by a running ScriptNode /
+        Action Graph can silently break its control path (no error is raised).
+        While a graph is running, read-only diagnostics (get_prim_info,
+        get_physics_state, get_joint_positions, get_isaac_logs) are safe, but
+        stop_simulation before using execute_script or named write tools on the
+        same articulation.
 
         For persistent controllers (>20 lines), write a .py file and load it with
         reload_script instead of pasting code here.
@@ -212,26 +331,47 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
         Args:
             code: Python code to execute in the Isaac Sim context.
             cwd: Optional working directory to add to sys.path before execution.
+            timeout_s: Cooperative Python deadline; capped by extension policy.
+            max_output_bytes: Combined per-stream capture limit; capped by policy.
+            allow_background: Request background scheduling. Default false and
+                rejected unless the extension policy also enables it.
         """
         try:
             conn = get_connection()
             params = {"code": code}
             if cwd is not None:
                 params["cwd"] = cwd
+            if timeout_s is not None:
+                params["timeout_s"] = timeout_s
+            if max_output_bytes is not None:
+                params["max_output_bytes"] = max_output_bytes
+            params["allow_background"] = allow_background
             result = conn.send_command("simulation.execute_script", params)
             return json.dumps(result, indent=2)
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
 
     @mcp.tool("reload_script")
-    def reload_script(file_path: str, module_name: Optional[str] = None) -> str:
-        """Load a Python controller or module into Isaac Sim from a file on disk.
+    def reload_script(
+        file_path: str,
+        module_name: Optional[str] = None,
+        timeout_s: Optional[float] = None,
+        max_output_bytes: Optional[int] = None,
+    ) -> str:
+        """Reload a Python controller from a file on disk.
 
-        Use this instead of execute_script for persistent controllers, state machines,
-        or any code longer than ~20 lines. Workflow:
-          1. Write the controller as a .py file
-          2. reload_script to load it into Isaac Sim
-          3. step_simulation to debug the behavior
+        Two modes, chosen automatically:
+        - If any Action-Graph ScriptNode references this file (inputs:scriptPath),
+          those ScriptNodes are force-recompiled so your on-disk edits take effect
+          on the running graph. This is how you iterate on a ScriptNode controller.
+        - Otherwise the file is (re-)executed as a standalone controller, the way
+          you would use execute_script for code longer than ~20 lines.
+
+        Workflow:
+          1. Write the controller as a .py file (attach via create_action_graph
+             script_file=... for ScriptNode use)
+          2. reload_script to load / recompile it
+          3. step_simulation to debug (frozen timeline) or play for a ScriptNode demo
           4. Edit the file and reload_script again to iterate
 
         The file's directory is auto-added to sys.path.
@@ -239,13 +379,35 @@ def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]"
         Args:
             file_path: Path to the Python file on disk.
             module_name: Optional module name to reload (e.g. 'my_controller').
+            timeout_s: Cooperative Python deadline; capped by extension policy.
+            max_output_bytes: Per-stream capture limit; capped by policy.
         """
         try:
             conn = get_connection()
             params = {"file_path": file_path}
             if module_name is not None:
                 params["module_name"] = module_name
+            if timeout_s is not None:
+                params["timeout_s"] = timeout_s
+            if max_output_bytes is not None:
+                params["max_output_bytes"] = max_output_bytes
             result = conn.send_command("simulation.reload_script", params)
             return json.dumps(result, indent=2)
         except Exception as e:
             return json.dumps({"status": "error", "message": str(e)})
+
+    @mcp.tool("get_script_policy")
+    def get_script_policy() -> str:
+        """Return the current execute/reload policy without exposing script source or credentials."""
+        conn = get_connection()
+        return json.dumps(conn.send_command("simulation.get_script_policy"), indent=2)
+
+    @mcp.tool("get_script_audit_log")
+    def get_script_audit_log(count: int = 50) -> str:
+        """Return bounded script audit metadata. Source code is represented only by SHA-256.
+
+        Args:
+            count: Maximum number of audit entries to return.
+        """
+        conn = get_connection()
+        return json.dumps(conn.send_command("simulation.get_script_audit", {"count": count}), indent=2)

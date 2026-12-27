@@ -1,427 +1,163 @@
-# Isaac Sim MCP Server
+# IsaacSim-MCP
 
-<!-- mcp-name: io.github.whats2000/isaacsim-mcp-server -->
+讓 Codex 或其他 MCP 用戶端查詢與操作正在執行的 NVIDIA Isaac Sim。可讀取 USD 場景、設定剛體與材質、控制機器人、擷取相機與 LiDAR 資料，也能使用 ROS 2、Replicator 和人員模擬。
 
-[![PyPI version](https://img.shields.io/pypi/v/isaacsim-mcp-server)](https://pypi.org/project/isaacsim-mcp-server/)
-[![Isaac Sim 5.1.0](https://img.shields.io/badge/Isaac_Sim-5.1.0-76b900)](https://developer.nvidia.com/isaac-sim)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![MCP Quality](https://archestra.ai/mcp-catalog/api/badge/quality/whats2000/isaacsim-mcp-server)](https://archestra.ai/mcp-catalog/api/badge/quality/whats2000/isaacsim-mcp-server)
+[Windows 安裝](docs/getting-started/INSTALLATION_WINDOWS.md) · [按需載入與完整範例](docs/reference/PROGRESSIVE_DISCLOSURE.md) · [逐工具參數表](docs/reference/DISCLOSURE_INVENTORY.md) · [所有文件](docs/README.md)
 
-> Natural language control for NVIDIA Isaac Sim through the [Model Context Protocol](https://modelcontextprotocol.io/) (MCP).
+[AI 操作技能](skills/isaacsim-mcp/SKILL.md) · [繁體中文操作指南](skills/isaacsim-mcp/SKILL.zh-TW.md)
 
-Connect any MCP-compatible IDE (Cursor, VS Code, Claude Code, Windsurf, JetBrains) to a running Isaac Sim instance and control it with plain-English prompts -- create robots, build scenes, run simulations, and debug physics all from your editor.
+## 工具怎麼載入
 
-![Robot Simulate Demo](https://raw.githubusercontent.com/whats2000/isaacsim-mcp-server/main/media/franka_pick_place.gif)
-
----
-
-## Highlights
-
-- **42 tools** across 9 categories -- scene, objects, lighting, robots, sensors, materials, assets, simulation, graphs
-- **107+ robots** auto-discovered from the Isaac Sim asset library (Franka, UR, Unitree, Boston Dynamics, and more)
-- **Step-and-observe** debugging -- step the simulation and inspect prim positions, joint states, and physics in one call
-- **Hot-reload** -- iterate on Python controllers without restarting Isaac Sim
-- **Multi-instance** -- run multiple Isaac Sim sessions side by side on different ports
-- Built for **Isaac Sim 5.1.0** with a modular adapter layer for version isolation
-
----
-
-## Installation
-
-### Option A: pip install (recommended)
-
-```bash
-pip install isaacsim-mcp-server
-```
-
-This installs the MCP server and the `isaacsim-mcp-server` CLI. You still need the Isaac Sim extension from the repo (see [Launching Isaac Sim](#2-launch-isaac-sim-with-the-extension) below).
-
-### Option B: From source
-
-```bash
-git clone https://github.com/whats2000/isaacsim-mcp-server
-cd isaacsim-mcp-server
-./scripts/setup_python_env.sh
-```
-
-### Requirements
-
-| Requirement | Version |
-|-------------|---------|
-| NVIDIA Isaac Sim | `5.1.0` |
-| Python | `3.10+` |
-| `uv` | latest (for source install) |
-| Platform | Linux (Ubuntu 22.04+) |
-
-> [!IMPORTANT]
-> Currently only **Linux** is supported. Windows support is planned.
-> macOS is not supported because NVIDIA Isaac Sim does not run on macOS.
-
-> [!NOTE]
-> We are welcoming contributions to support other Isaac Sim versions. 
-> The adapter layer is designed for easy version isolation.
-
----
-
-## Quick Start
-
-### 1. Set up the environment
-
-If you installed from source:
-
-```bash
-./scripts/setup_python_env.sh
-```
-
-### 2. Launch Isaac Sim with the extension
-
-```bash
-./scripts/run_isaac_sim.sh
-```
-
-You should see in the logs:
-
-```
-Registered 41 command handlers
-Isaac Sim MCP server started on localhost:8766
-```
-
-<details>
-<summary>Optional: Beaver3D / NVIDIA API keys for 3D generation</summary>
-
-```bash
-export BEAVER3D_MODEL="<your beaver3d model name>"
-export ARK_API_KEY="<your beaver3d api key>"
-export NVIDIA_API_KEY="<your nvidia api key>"
-```
-
-</details>
-
-### 3. Connect your IDE
-
-Add the MCP server to your editor. Replace the path with your actual repo location.
-
-<details>
-<summary><strong>Claude Code (CLI)</strong></summary>
-
-```bash
-claude mcp add isaac-sim /path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh
-```
-
-Or edit `~/.claude.json` / `.mcp.json`:
+在支援更新工具清單的用戶端，建議使用 `progressive`。連線時只列出 **5 個核心查詢和 3 個管理工具**。不知道工具名或群組時，可直接用中文或英文關鍵字搜尋。
 
 ```json
-{
-  "mcpServers": {
-    "isaac-sim": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh"
-    }
-  }
-}
+{"name":"discover_tools","arguments":{"query":"重啟"}}
 ```
 
-</details>
+這次查詢會找到 `diagnostics` 群組的 `runtime_control`。在 `data.matches[0]` 內，`prepare` 是前檢指令，`example` 是對應的呼叫範例。搜尋不會載入或執行範例。請先確認儲存選項和操作授權。詳見[從關鍵字取得呼叫範例](docs/reference/PROGRESSIVE_DISCLOSURE.md#從關鍵字取得呼叫範例)。
 
-<details>
-<summary><strong>VS Code</strong></summary>
+```text
+IsaacSim MCP
+│
+├─ Core · 核心查詢常駐                                core
+│  ├─ get_capabilities        版本、連線與支援範圍
+│  ├─ get_runtime_status      程序與連線診斷
+│  ├─ get_scene_info          場景摘要
+│  ├─ get_simulation_state    時間軸與模擬狀態
+│  └─ query_prim              列舉或讀取 Prim
+│
+├─ 管理工具常駐
+│  ├─ discover_tools          搜尋操作與範例、查群組或指定參數
+│  ├─ load_tools              取代目前連線的選擇
+│  └─ preflight_plan          先檢查整份操作計畫
+│
+└─ 按需載入                                           群組 ID
+   ├─ Physics                 剛體、碰撞與關節        physics
+   ├─ Robot                   機器人與控制器          robot
+   ├─ Camera / LiDAR          感測器與擷取            sensors
+   ├─ Material                材質與綁定              materials
+   ├─ ROS 2                   發布器與工作流程        ros2
+   ├─ Human                   人員與導航              humans
+   ├─ Stage                   場景與 USD 合成         stage
+   ├─ Geometry                幾何與變換              geometry
+   ├─ Lighting                燈光                    lighting
+   ├─ Timeline                播放與步進              timeline
+   ├─ Assets                  模型與匯入              assets
+   ├─ Motion                  運動規劃                motion
+   ├─ Artifacts               輸出檔案                artifacts
+   ├─ OmniGraph               節點與連線              graphs
+   ├─ Replicator              合成資料                sdg
+   ├─ Jobs                    背景工作                jobs
+   ├─ Diagnostics             記錄與稽核              diagnostics
+   └─ Scripts                 受管制腳本              scripts
+```
 
-Create `.vscode/mcp.json` in your workspace:
+呼叫時使用右側小寫 ID。例如 Camera 與 LiDAR 共用 `sensors`。管理工具獨立於功能分組。群組只決定可見性，仍須確認目標、權限、物理後端和時間軸。
+
+具名查詢 `discover_tools` 預設提供該操作的 `inputSchema` 和 `annotations`。例如 `physics_body_config` 的 `get` 標為唯讀，`configure` 會寫入。完整清單見[逐工具與操作標註表](docs/reference/DISCLOSURE_INVENTORY.md)。
+
+四種模式預設按需提供輸出規格。要驗證剛體回覆，可讀取 `isaacsim://tools/physics_body_config/output-schema`。在 `progressive` 也可呼叫 `discover_tools`，傳入 `{"name":"physics_body_config","schema":"output"}`。需要在每個工具上看到 `outputSchema` 的用戶端，可設定 `ISAAC_MCP_OUTPUT_SCHEMA=inline` 後重連 MCP。詳見[按需載入範例](docs/reference/PROGRESSIVE_DISCLOSURE.md#按需取得輸出規格)。
+
+呼叫後直接讀取 `structuredContent.status`、`code`、`data` 與 `readback`。舊用戶端可繼續解析 `structuredContent.result` 或首個文字區塊。詳細規則見[回覆格式與相容性](docs/reference/RESPONSE_SCHEMA.md)。
+
+## 快速開始
+
+主要驗證環境為 Windows、Isaac Sim 6.0.1 和 PhysX。本機操作無需外部 API key。請安裝 Python 3.10 以上版本與 `uv`，再執行下列 PowerShell 指令。若已有專案，直接進入原目錄更新相依套件。
+
+```powershell
+git clone https://github.com/Tim0320/isaacsim-mcp-server.git F:\IsaacSim-MCP
+Set-Location F:\IsaacSim-MCP
+uv sync --frozen
+```
+
+### 1. 載入 Isaac Sim Extension
+
+已設定自動載入時，直接開啟 Isaac Sim 即可。第一次可在 Extensions 加入專案根目錄，啟用 `isaac.sim.mcp_extension` 並開啟自動載入。也可從專案執行 `.\scripts\run_isaac_sim.ps1` 啟動一次。兩種方式擇一，避免重複占用 `127.0.0.1:8766`。
+
+主動重啟 Isaac Sim 時，從 `diagnostics` 載入 `runtime_control`。先停止時間軸並完成前檢，再送出 `{"action":"restart","save":true,"save_path":null}`。有來源檔就寫回原檔，未命名場景會產生新檔。詳見[儲存、重啟與重新連線](docs/concepts/RUNTIME_SUPERVISION.md)。
+
+只有需要監控異常退出與有限次自動重啟時，才使用 `.\scripts\run_isaac_sim_supervised.ps1`。多 GPU 選擇、Extension 搜尋路徑及連線檢查見 [Windows 安裝指南](docs/getting-started/INSTALLATION_WINDOWS.md)。
+
+### 2. 讓 Codex 啟動 MCP Server
+
+在 `%USERPROFILE%\.codex\config.toml` 合併以下設定。若已經有對應區段，直接修改區段內的鍵。請保留既有工具權限，並將路徑改成實際安裝位置。
+
+```toml
+[mcp_servers."isaac-sim-live"]
+command = 'F:\IsaacSim-MCP\.venv\Scripts\python.exe'
+args = ["-m", "isaac_mcp.server"]
+
+[mcp_servers."isaac-sim-live".env]
+ISAAC_MCP_TRANSPORT = "stdio"
+ISAAC_MCP_HOST = "127.0.0.1"
+ISAAC_MCP_PORT = "8766"
+ISAAC_MCP_TOOL_PROFILE = "progressive"
+
+[features]
+mcp_tool_list_changed = true
+```
+
+`mcp_tool_list_changed` 是 **Codex 全域功能**。本機驗證版本 `0.179.0-alpha.5.1` 將它列為開發中。以 `codex features list` 核對版本支援。修改後重啟 Codex，再用 `get_capabilities(detail="summary")` 確認 `data.mcp_server.tool_profile` 和 `public_tool_count`。只改用戶端設定時，Isaac Sim 可保持開啟。
+
+[.env.example](.env.example) 示範 `progressive`。MCP Server 的連線與工具模式不會自動讀取 `.env` 或 `.env.example`，省略 profile 時仍使用 `legacy`。支援 JSON 設定或有狀態 Streamable HTTP 的用戶端見[其他連線方式](docs/getting-started/INSTALLATION_WINDOWS.md)。
+
+只有使用 [USD Search 或 Beaver3D](docs/getting-started/INSTALLATION_WINDOWS.md#選用外部服務) 時才需要在 Isaac Sim 設定金鑰。Extension 可從專案根目錄的本機 `.env` 讀取 `NVIDIA_API_KEY`、`ARK_API_KEY` 與 `BEAVER3D_MODEL`。請勿把真實值寫進 `.env.example`。
+
+| 使用情境 | `ISAAC_MCP_TOOL_PROFILE` | 清單 |
+|---|---|---|
+| 可在同一連線重新取得 `tools/list` | `progressive` | 核心與管理工具常駐，依操作更新參數，寫入前檢查計畫 |
+| 只在啟動時讀取工具 | `consolidated` | 固定的合併名稱，適合不支援動態清單的用戶端 |
+| 舊版工作流程或未設定 | `legacy` | 固定的舊名稱 |
+| 遷移與契約測試 | `full` | 同時提供新舊名稱 |
+
+### 3. 用唯讀操作確認動態載入
+
+以下每段 JSON 都是一次 MCP `tools/call` 的 `params`。若介面已選擇工具，只填 `arguments` 內的欄位。
+
+直接搜尋「讀取剛體」。這一步不改變工具清單。已知群組時也可以用 `{"group":"physics"}` 列舉成員。
 
 ```json
-{
-  "servers": {
-    "isaac-sim": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh"
-    }
-  }
-}
+{"name":"discover_tools","arguments":{"query":"讀取剛體"}}
 ```
 
-</details>
-
-<details>
-<summary><strong>Cursor</strong></summary>
-
-Open **Cursor Settings > MCP**, or edit `~/.cursor/mcp.json`:
+接著只載入讀取剛體的操作。收到 `notifications/tools/list_changed` 後，用戶端應重新取得 `tools/list`。此時 `physics_body_config` 的 `action` 只有 `get`，不會顯示質量等寫入參數。
 
 ```json
-{
-  "mcpServers": {
-    "isaac-sim": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh"
-    }
-  }
-}
+{"name":"load_tools","arguments":{"tools":[{"name":"physics_body_config","selectors":{"action":"get"}}]}}
 ```
 
-</details>
-
-<details>
-<summary><strong>Claude Desktop</strong></summary>
-
-Edit the config file for your platform:
-
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
-- Linux: `~/.config/Claude/claude_desktop_config.json`
+以 `query_prim` 找到場景內已存在的物件，再將下例路徑換成實際路徑。
 
 ```json
-{
-  "mcpServers": {
-    "isaac-sim": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh"
-    }
-  }
-}
+{"name":"physics_body_config","arguments":{"action":"get","prim_path":"/World/Cube"}}
 ```
 
-</details>
+呼叫 `load_tools` 並傳入空物件即可回到起始清單。每次載入都會取代之前的選擇，並取消待執行計畫。
 
-<details>
-<summary><strong>Windsurf</strong></summary>
+### 4. 寫入前先檢查整份計畫
 
-Open **Windsurf Settings > MCP** or edit `~/.codeium/windsurf/mcp_config.json`:
+以「建立方塊、設定 5 kg 動態剛體、建立物理材質、綁定並讀回」為例，先把每一步的 `name` 和 `arguments` 放入 `preflight_plan.steps`。若第 3 步指定 `restitution=2.0`，整份計畫會以 `PLAN_INVALID` 拒絕，方塊也不會建立。反彈係數的有效範圍為 0 到 1。
 
-```json
-{
-  "mcpServers": {
-    "isaac-sim": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh"
-    }
-  }
-}
-```
+前檢只做靜態檢查。通過後仍須按順序呼叫原具名工具，每一步的參數須與計畫一致。遇到失敗或部分完成就停止並讀回現況。已完成的步驟不會自動復原。完整 JSON、預覽限制及錯誤處理見[方塊範例](docs/reference/PROGRESSIVE_DISCLOSURE.md)與[呼叫契約](docs/reference/CALL_CONTRACT.md)。
 
-</details>
+## 常見問題
 
-<details>
-<summary><strong>JetBrains IDEs</strong></summary>
+| 現象 | 先檢查哪裡 |
+|---|---|
+| 啟動後仍有大量舊工具 | 看 `get_capabilities` 回報的 profile。確認用戶端真正啟動的 Python 路徑、環境變數與安裝版本。 |
+| `load_tools` 成功，清單或欄位卻沒變 | 保持同一個 session，確認用戶端收到通知後會再列舉。同名工具的 schema 也要更新。 |
+| `ISAAC_RUNTIME_UNAVAILABLE` | 用 `get_runtime_status` 查連線，確認 Extension 在正確的 Isaac Sim 中監聽 8766。詳見[復原流程](docs/concepts/RUNTIME_SUPERVISION.md)。 |
+| `PLAN_REQUIRED`、`TOOL_NOT_LOADED` | 已核准的寫入需先前檢。唯讀操作可先載入。參閱[錯誤碼](docs/reference/ERROR_CODES.md)。 |
+| 看不到相機圖片 | 用 `sensors` 的 `capture_camera_output`，RGB 搭配 `return_mode="image"` 並先前檢。參閱[相機輸出](docs/reference/CAMERA_RGB.md)。 |
 
-Go to **Settings > Tools > AI Assistant > MCP Servers** and add the server. See the [JetBrains MCP docs](https://www.jetbrains.com/help/idea/model-context-protocol.html) for details.
+MCP Server 透過 TCP 連到 Extension。`127.0.0.1:8000/mcp` 只供選用的 HTTP 用戶端連到 MCP Server。請勿公開轉送未經驗證的控制介面。詳見[安全政策](SECURITY.md)。
 
-</details>
+## 開發與維護
 
-### 4. Start prompting
+執行 `python -m scripts.check_mcp_quality --out test_outputs/quality.json` 可檢查工具定義、參數單位、操作選擇器、前檢與清單大小。加上 `--live --port 8766` 可透過 MCP 唯讀驗收錯誤回覆、修正後的查詢和場景狀態。詳見[品質檢查](docs/reference/AUTHORITY.md#工具品質檢查)。
 
-```text
-Check the connection with get_scene_info.
-If the scene is empty, create a physics scene.
-Add a Franka robot at the origin and a Go1 quadruped at [2, 0, 0].
-```
+工具失敗時，先看 `structuredContent.recovery`。例如 `PHYSICS_PARAMS_READ_FAILED` 可能是缺少 PhysicsScene、存在多個場景或 PhysX 尚無法回讀。請依[錯誤恢復指引](docs/reference/ERROR_CODES.md)確認原因，避免重複建立場景。
 
----
-
-## Architecture
-
-```text
-MCP Client (IDE)
-      |
-      v
-isaacsim-mcp-server          (PyPI package / CLI)
-      |
-      v  TCP socket (localhost:8766)
-      |
-isaac.sim.mcp_extension      (Omniverse extension)
-      |
-      v
-Handlers -> Adapter -> Isaac Sim 5.1.0 APIs
-```
-
----
-
-## Tools
-
-42 tools across 9 categories:
-
-| Category | Count | What you can do |
-|----------|------:|-----------------|
-| **Scene** | 7 | Inspect scenes, create physics, list/load environments, browse prims |
-| **Objects** | 4 | Create, delete, transform, and clone primitives |
-| **Lighting** | 2 | Create and tune lights |
-| **Robots** | 6 | Spawn 107+ robots, inspect joints, set positions, refresh library |
-| **Sensors** | 4 | Create cameras/LiDAR, capture images, get point clouds |
-| **Materials** | 2 | Create and apply materials |
-| **Assets** | 4 | Import URDF, load/search USD, generate 3D models |
-| **Graphs** | 2 | Build and edit Action Graphs (OnPlaybackTick, ScriptNode, script file attachment) |
-| **Simulation** | 11 | Play/pause/stop/step, execute Python, inspect physics, hot-reload |
-
-<details>
-<summary>Full tool list</summary>
-
-**Scene:** `get_scene_info` `create_physics_scene` `clear_scene` `list_prims` `get_prim_info` `list_environments` `load_environment`
-
-**Objects:** `create_object` `delete_object` `transform_object` `clone_object`
-
-**Lighting:** `create_light` `modify_light`
-
-**Robots:** `create_robot` `list_available_robots` `refresh_robot_library` `get_robot_info` `set_joint_positions` `get_joint_positions`
-
-**Sensors:** `create_camera` `capture_image` `create_lidar` `get_lidar_point_cloud`
-
-**Materials:** `create_material` `apply_material`
-
-**Assets:** `import_urdf` `load_usd` `search_usd` `generate_3d`
-
-**Graphs:** `create_action_graph` `edit_action_graph`
-
-**Simulation:** `play_simulation` `pause_simulation` `stop_simulation` `step_simulation` `set_physics_params` `get_isaac_logs` `get_simulation_state` `get_physics_state` `get_joint_config` `execute_script` `reload_script`
-
-</details>
-
----
-
-## Example Prompts
-
-**Scene bootstrap**
-```text
-Check the connection with get_scene_info. If the scene is empty, create a physics scene.
-Add stronger lighting and place a camera that looks at the workspace.
-```
-
-**Robot layout**
-```text
-Create three Franka robots in a row at [0,0,0], [2,0,0], and [4,0,0].
-Then add a Go1 robot at [1, 3, 0].
-```
-
-**Environment loading**
-```text
-List available environments, choose a warehouse-like one, and load it.
-Create a camera and capture an image.
-```
-
-**Asset search and 3D generation**
-```text
-Search for a rusty desk, load the best result near [0, 5, 0], scaled to [2, 2, 2].
-```
-
----
-
-## Advanced Usage
-
-### Multiple Instances
-
-Run multiple Isaac Sim sessions side by side. Each uses a different port (auto-assigned from `8766`).
-
-```bash
-# First instance (default port 8766)
-claude mcp add isaac-sim /path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh
-
-# Second instance (port 8767)
-claude mcp add isaac-sim-2 -e ISAAC_MCP_PORT=8767 -- /path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh
-```
-
-<details>
-<summary>JSON config for multiple instances</summary>
-
-```json
-{
-  "mcpServers": {
-    "isaac-sim": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh"
-    },
-    "isaac-sim-2": {
-      "command": "/path/to/isaacsim-mcp-server/scripts/run_mcp_server.sh",
-      "env": { "ISAAC_MCP_PORT": "8767" }
-    }
-  }
-}
-```
-
-</details>
-
-### Desktop Launcher (Linux)
-
-Install a dedicated **Isaac Sim MCP** application icon:
-
-```bash
-./scripts/install_desktop_entry.sh
-```
-
-This creates a launcher that auto-assigns ports, waits for the extension socket, and cleans up on exit.
-
-### Recommended Workflow
-
-1. Start with `get_scene_info` to verify the connection
-2. Create a physics scene if the stage is empty
-3. Prefer purpose-built tools before `execute_script`
-4. Use `list_available_robots` / `list_environments` before loading
-5. Use `create_action_graph` to wire OnPlaybackTick → ScriptNode controllers
-6. Use `step_simulation` with `observe_prims` and `observe_joints` for debugging
-7. Use `reload_script` to iterate on controllers without restarting
-
----
-
-## Demo: Franka Pick-and-Place
-
-A ready-to-run demo at `demo/franka_pick_place.py` using RMPflow for motion planning:
-
-```text
-Please use the Isaac MCP tool complete this:
-
-Create a physics scene with a ground plane, then spawn a Franka FR3 robot at the origin.
-
-Add two textured tables with a gap along Y. Place a small textured cube with physics enabled on top of the first table.
-
-Use `create_action_graph` to wire `OnPlaybackTick` → `ScriptNode`, and write a pick-and-place controller script using RMPflow for motion planning. Save the script to the `demo/` directory.
-
-Use `get_prim_info` to query actual positions and sizes of the tables and cube before writing the controller — do not hardcode coordinates.
-
-Start the simulation with Play. The robot should pick the cube from table 1 and place it on table 2. Verify the process using `step_simulation` with `observe_prims` on the cube to confirm it reaches table 2.
-```
-
-Uses `create_action_graph` with `script_file` for one-step Action Graph + ScriptNode setup, plus the observability tools: `get_joint_config`, `step_simulation` with `observe_prims`, `get_physics_state`, and `edit_action_graph` for script hot-reload.
-
----
-
-## Development
-
-```bash
-# Run the MCP inspector
-./.venv/bin/python -m mcp dev ./isaac_mcp/server.py
-```
-
-The inspector is available at `http://localhost:5173`.
-
-### Setup Notes
-
-| Script | Purpose | Default |
-|--------|---------|---------|
-| `setup_python_env.sh` | Create venv and install package | Python 3.10 |
-| `run_isaac_sim.sh` | Launch Isaac Sim with extension | `$HOME/isaacsim` |
-| `run_mcp_server.sh` | Start the MCP server | Port 8766 |
-| `launch_isaac_sim_mcp.sh` | Combined launcher | Auto-assigns port |
-| `dev_mcp_server.sh` | Dev server with hot-reload | Port 8766 |
-
-Override defaults:
-
-```bash
-PYTHON_SPEC=3.11 ./scripts/setup_python_env.sh
-ISAACSIM_ROOT=/opt/isaacsim ./scripts/run_isaac_sim.sh
-```
-
-<details>
-<summary>Troubleshooting</summary>
-
-If Isaac Sim says `Can't find extension with name: isaac.sim.mcp_extension`:
-
-```bash
-# Make sure you're in the repo root
-pwd
-test -f ./isaac.sim.mcp_extension/config/extension.toml && echo OK
-```
-
-Note: `--ext-folder` must point to the **repo root**, not to `isaac.sim.mcp_extension/` directly.
-
-</details>
-
----
-
-## Contributing
-
-Pull requests are welcome. Improvements to tools, docs, adapters, and tests are all useful.
-
-## License
-
-MIT License. Copyright (c) 2023-2025 omni-mcp, Copyright (c) 2026 whats2000. See [LICENSE](LICENSE).
+- [架構](ARCHITECTURE.md) · [文件索引](docs/README.md) · [版本與遷移](docs/concepts/PROTOCOL_VERSIONING_AND_MIGRATION.md) · [工具名稱對照](docs/reference/TOOL_PROFILES.md)
+- [資料來源](docs/reference/AUTHORITY.md) · [安全測試場景](docs/development/LIVE_TEST_HARNESS.md) · [發布檢查](docs/development/RELEASE_GATE.md) · [貢獻指南](CONTRIBUTING.md)
+- [MIT License](LICENSE) · [上游授權說明](LICENSE_README.md)

@@ -23,31 +23,32 @@
 
 import asyncio
 import os
+import tempfile
 import time
 import zipfile
 from pathlib import Path
 
 import requests
 
+from .provider_config import provider_settings
+
 
 class Beaver3d:
     def __init__(self):
-        """Initialize Beaver3d with model name and API key from environment variables"""
-        self.api_key = os.environ.get("ARK_API_KEY")
-        self.model_name = os.environ.get("BEAVER3D_MODEL")
-        self._working_dir = Path(os.environ.get("USD_WORKING_DIR", "/tmp/usd"))
+        """Read Beaver3D settings in the Isaac Sim process."""
+        settings = provider_settings()
+        self.api_key = settings["ARK_API_KEY"]
+        self.model_name = settings["BEAVER3D_MODEL"]
+        default_working_dir = Path(tempfile.gettempdir()) / "usd"
+        self._working_dir = Path(os.environ.get("USD_WORKING_DIR", default_working_dir))
         self.base_url = os.environ.get(
             "ARK_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks"
         )
 
         if not self.api_key:
-            raise Exception(
-                "ARK_API_KEY environment variable not set, Beaver3D service is not available untill ARK_API_KEY is set"
-            )
+            raise ValueError("Set ARK_API_KEY in the Isaac Sim environment or project .env to use generate_3d.")
         if not self.model_name:
-            raise Exception(
-                "BEAVER3D_MODEL environment variable not set, Beaver3D service is not available untill BEAVER3D_MODEL is set"
-            )
+            raise ValueError("Set BEAVER3D_MODEL in the Isaac Sim environment or project .env to use generate_3d.")
 
     def _get_headers(self):
         """Get request headers with authorization"""

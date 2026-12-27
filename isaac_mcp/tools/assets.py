@@ -34,6 +34,74 @@ if TYPE_CHECKING:
 
 def register_tools(mcp: FastMCP, get_connection: "Callable[[], IsaacConnection]") -> None:
 
+    @mcp.tool("list_nvidia_assets")
+    def list_nvidia_assets(
+        category: Optional[str] = None,
+        query: Optional[str] = None,
+        max_results: int = 50,
+    ) -> str:
+        """List NVIDIA assets that can be spawned through MCP.
+
+        Combines a verified Isaac/SimReady/Vegetation prop catalog with the
+        robot library discovered from the running Isaac Sim 6.0 asset root.
+
+        Args:
+            category: Optional category: ``robot_arm``, ``quadruped``, ``agv``,
+                ``robot_other``, ``conveyor``, ``warehouse``, ``factory``, or
+                ``vegetation``, ``lifting``, or ``instrumentation``.
+            query: Optional case-insensitive text filter across key,
+                description, manufacturer, and asset path.
+            max_results: Maximum returned entries, from 1 to 250.
+        """
+        try:
+            params = {"max_results": max_results}
+            if category is not None:
+                params["category"] = category
+            if query is not None:
+                params["query"] = query
+            result = get_connection().send_command("assets.list_nvidia", params)
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
+    @mcp.tool("spawn_nvidia_asset")
+    def spawn_nvidia_asset(
+        asset_key: str,
+        prim_path: Optional[str] = None,
+        position: Optional[List[float]] = None,
+        rotation: Optional[List[float]] = None,
+        scale: Optional[List[float]] = None,
+    ) -> str:
+        """Spawn one catalog asset into the CURRENT USD stage.
+
+        Call ``list_nvidia_assets`` first to obtain an exact ``asset_key``.
+        Robot keys create controllable articulations through the existing robot
+        handler. Props, conveyors, warehouse equipment, and vegetation are
+        referenced from verified NVIDIA USD paths and remain compatible with
+        ``transform_object``, ``clone_object``, and ``delete_object``.
+
+        Args:
+            asset_key: Exact key returned by ``list_nvidia_assets``.
+            prim_path: Optional absolute destination prim path. A unique path
+                under ``/World/Assets`` is generated when omitted.
+            position: Optional world ``[x, y, z]``.
+            rotation: Optional XYZ Euler degrees ``[rx, ry, rz]``.
+            scale: Optional ``[sx, sy, sz]`` multiplier.
+        """
+        try:
+            params = {"asset_key": asset_key}
+            optional = {
+                "prim_path": prim_path,
+                "position": position,
+                "rotation": rotation,
+                "scale": scale,
+            }
+            params.update({key: value for key, value in optional.items() if value is not None})
+            result = get_connection().send_command("assets.spawn_nvidia", params)
+            return json.dumps(result, indent=2)
+        except Exception as e:
+            return json.dumps({"status": "error", "message": str(e)})
+
     @mcp.tool("import_urdf")
     def import_urdf(urdf_path: str, prim_path: str = "/World/robot", position: Optional[List[float]] = None) -> str:
         """Import a robot from a URDF file into the scene.

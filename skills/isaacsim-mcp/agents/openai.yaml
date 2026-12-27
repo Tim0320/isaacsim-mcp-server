@@ -1,0 +1,4 @@
+interface:
+  display_name: "isaacsim-mcp skills"
+  short_description: "Inspect and operate Isaac Sim using live MCP tools"
+  default_prompt: "Use $isaacsim-mcp to inspect the active scene and verify physics on the requested Prim without changing it."

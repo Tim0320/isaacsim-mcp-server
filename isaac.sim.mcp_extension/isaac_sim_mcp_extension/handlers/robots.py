@@ -25,11 +25,12 @@
 
 from __future__ import annotations
 
+import math
+import traceback
 from typing import Any, Dict, List, Optional, Sequence
 
-import numpy as np
-
-from ..adapters.base import IsaacAdapterBase
+from ..adapters.base import IsaacAdapterBase, JointDriveConfigApplyError
+from ..tool_limits import LIMITS
 
 # Hardcoded fallback — used only if live discovery fails.
 # Keys are lowercase robot names, asset_path is relative to the assets root.
@@ -66,6 +67,11 @@ FALLBACK_ROBOT_LIBRARY: Dict[str, Dict[str, str]] = {
 # Cached discovered robots — populated on first call to list_robots.
 _discovered_robots: Optional[Dict[str, Dict[str, str]]] = None
 
+ROBOT_ALIASES = {
+    "franka": "frankapanda",
+    "panda": "frankapanda",
+}
+
 
 def _get_robot_library(adapter: IsaacAdapterBase) -> Dict[str, Dict[str, str]]:
     """Return the robot library, discovering from the asset server on first call.
@@ -93,6 +99,7 @@ def _find_robot(adapter: IsaacAdapterBase, query: str) -> Optional[Dict[str, Any
     """Find a robot by name. Tries exact key match, then partial match on key/description/manufacturer."""
     library = _get_robot_library(adapter)
     q = query.lower().strip()
+    q = ROBOT_ALIASES.get(q, q)
 
     # Exact key match
     if q in library:
@@ -122,6 +129,9 @@ def register(registry: Dict[str, Any], adapter: IsaacAdapterBase) -> None:
     registry["robots.get_info"] = lambda **p: get_info(adapter, **p)
     registry["robots.set_joints"] = lambda **p: set_joints(adapter, **p)
     registry["robots.get_joints"] = lambda **p: get_joints(adapter, **p)
+    registry["robots.get_joint_state"] = lambda **p: get_joint_state(adapter, **p)
+    registry["robots.set_joint_command"] = lambda **p: set_joint_command(adapter, **p)
+    registry["robots.set_joint_drive_config"] = lambda **p: set_joint_drive_config(adapter, **p)
 
 
 def create(
@@ -148,8 +158,10 @@ def create(
             prim_path = f"/{prim_name}"
         adapter.add_reference_to_stage(asset_path, prim_path)
         if position:
-            xform = adapter.create_xform_prim(prim_path)
-            xform.set_world_pose(position=np.array(position))
+            # set_prim_transform works on both V5 (omni.isaac.core XFormPrim)
+            # and V6 (experimental Articulation) — the experimental XformPrim
+            # only exposes the batched set_world_poses(), not the singular form.
+            adapter.set_prim_transform(prim_path, position=position)
         result = {
             "status": "success",
             "message": f"Created {match['description']} robot",
@@ -160,16 +172,18 @@ def create(
             info = adapter.get_robot_joint_info(prim_path)
             result["joint_names"] = info.get("joint_names", [])
             result["num_dof"] = info.get("num_dof", 0)
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"create_robot: get_robot_joint_info failed for {prim_path}: {e}")
+            traceback.print_exc()
         # Check for broken drive configs (zero stiffness + zero damping)
         try:
             joint_config = adapter.get_joint_config(prim_path)
             warnings = joint_config.get("warnings", [])
             if warnings:
                 result["warnings"] = warnings
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"create_robot: get_joint_config failed for {prim_path}: {e}")
+            traceback.print_exc()
         return result
     except Exception as e:
         return {"status": "error", "message": str(e)}
@@ -225,3 +239,354 @@ def get_joints(adapter: IsaacAdapterBase, prim_path: Optional[str] = None) -> Di
         return {"status": "success", "joint_positions": positions}
     except Exception as e:
         return {"status": "error", "message": str(e)}
+
+
+_COMMAND_MODES = {"position", "velocity", "effort"}
+
+
+def _error(code: str, message: str, *, applied: bool = False) -> Dict[str, Any]:
+    return {"status": "error", "code": code, "message": message, "applied": applied}
+
+
+def _resolve_joint_indices(
+    joint_names_available: Sequence[str],
+    *,
+    joint_names: Optional[Sequence[str]],
+    joint_indices: Optional[Sequence[int]],
+) -> tuple[Optional[List[int]], Optional[Dict[str, Any]]]:
+    if joint_names is not None and joint_indices is not None:
+        return None, _error("JOINT_SELECTOR_CONFLICT", "joint_names and joint_indices are mutually exclusive")
+
+    count = len(joint_names_available)
+    if joint_names is not None:
+        requested = list(joint_names)
+        if not requested:
+            return None, _error("EMPTY_JOINT_SELECTOR", "joint_names must not be empty")
+        if len(set(requested)) != len(requested):
+            return None, _error("DUPLICATE_JOINT_SELECTOR", "joint_names contains duplicates")
+        index_by_name = {name: index for index, name in enumerate(joint_names_available)}
+        missing = [name for name in requested if name not in index_by_name]
+        if missing:
+            return None, _error(
+                "JOINT_NOT_FOUND",
+                f"Unknown joint name(s): {missing}. Available joints: {list(joint_names_available)}",
+            )
+        return [index_by_name[name] for name in requested], None
+
+    if joint_indices is not None:
+        requested_indices = list(joint_indices)
+        if not requested_indices:
+            return None, _error("EMPTY_JOINT_SELECTOR", "joint_indices must not be empty")
+        if any(isinstance(index, bool) or not isinstance(index, int) for index in requested_indices):
+            return None, _error("INVALID_JOINT_INDEX", "joint_indices must contain integers")
+        if len(set(requested_indices)) != len(requested_indices):
+            return None, _error("DUPLICATE_JOINT_SELECTOR", "joint_indices contains duplicates")
+        invalid = [index for index in requested_indices if index < 0 or index >= count]
+        if invalid:
+            return None, _error(
+                "JOINT_INDEX_OUT_OF_RANGE", f"Joint index out of range: {invalid}; valid range is 0..{count - 1}"
+            )
+        return requested_indices, None
+
+    return list(range(count)), None
+
+
+def _joint_units(joint_type: str) -> Dict[str, str]:
+    if joint_type == "prismatic":
+        return {"position": "meters", "velocity": "meters_per_second", "effort": "newtons"}
+    if joint_type == "revolute":
+        return {"position": "radians", "velocity": "radians_per_second", "effort": "newton_meters"}
+    return {"position": "unknown", "velocity": "unknown", "effort": "unknown"}
+
+
+def _selected_joint_state(
+    raw_state: Dict[str, Any],
+    selected_indices: Sequence[int],
+) -> Dict[str, Any]:
+    names = list(raw_state.get("joint_names") or [])
+    types = list(raw_state.get("joint_types") or ["unknown"] * len(names))
+    fields = {
+        "position": raw_state.get("positions"),
+        "velocity": raw_state.get("velocities"),
+        "effort": raw_state.get("efforts"),
+        "position_target": raw_state.get("position_targets"),
+        "velocity_target": raw_state.get("velocity_targets"),
+        "effort_target": raw_state.get("effort_targets"),
+    }
+    for field_name, values in fields.items():
+        if values is not None and len(values) != len(names):
+            raise ValueError(f"Adapter returned {len(values)} {field_name} values for {len(names)} joints")
+
+    joints = []
+    for index in selected_indices:
+        joint_type = types[index] if index < len(types) else "unknown"
+        joints.append(
+            {
+                "index": index,
+                "name": names[index],
+                "type": joint_type,
+                "position": None if fields["position"] is None else fields["position"][index],
+                "velocity": None if fields["velocity"] is None else fields["velocity"][index],
+                "effort": None if fields["effort"] is None else fields["effort"][index],
+                "targets": {
+                    "position": None if fields["position_target"] is None else fields["position_target"][index],
+                    "velocity": None if fields["velocity_target"] is None else fields["velocity_target"][index],
+                    "effort": None if fields["effort_target"] is None else fields["effort_target"][index],
+                },
+                "units": _joint_units(joint_type),
+            }
+        )
+    return {
+        "prim_path": raw_state.get("prim_path"),
+        "joint_count": len(names),
+        "selection_count": len(joints),
+        "joints": joints,
+    }
+
+
+def get_joint_state(
+    adapter: IsaacAdapterBase,
+    prim_path: Optional[str] = None,
+    joint_names: Optional[Sequence[str]] = None,
+    joint_indices: Optional[Sequence[int]] = None,
+) -> Dict[str, Any]:
+    if not prim_path:
+        return _error("INVALID_ARGUMENT", "prim_path is required")
+    try:
+        raw_state = adapter.get_joint_state(prim_path)
+        names = list(raw_state.get("joint_names") or [])
+        if not names:
+            return _error("JOINT_STATE_UNAVAILABLE", f"No articulation DOFs found at {prim_path}")
+        selected, error = _resolve_joint_indices(names, joint_names=joint_names, joint_indices=joint_indices)
+        if error:
+            return error
+        return {"status": "success", **_selected_joint_state(raw_state, selected or [])}
+    except NotImplementedError as exc:
+        return {"status": "unsupported", "code": "JOINT_STATE_UNSUPPORTED", "message": str(exc)}
+    except Exception as exc:
+        return _error("JOINT_STATE_UNAVAILABLE", str(exc))
+
+
+def set_joint_command(
+    adapter: IsaacAdapterBase,
+    prim_path: Optional[str] = None,
+    mode: Optional[str] = None,
+    values: Optional[Sequence[float]] = None,
+    joint_names: Optional[Sequence[str]] = None,
+    joint_indices: Optional[Sequence[int]] = None,
+) -> Dict[str, Any]:
+    if not prim_path:
+        return _error("INVALID_ARGUMENT", "prim_path is required")
+    normalized_mode = str(mode or "").strip().lower()
+    if normalized_mode not in _COMMAND_MODES:
+        return _error(
+            "INVALID_JOINT_COMMAND_MODE",
+            f"mode must be one of {sorted(_COMMAND_MODES)}",
+        )
+    if values is None or isinstance(values, (str, bytes)):
+        return _error("INVALID_ARGUMENT", "values must not be empty")
+    try:
+        raw_values = list(values)
+        if not raw_values:
+            return _error("INVALID_ARGUMENT", "values must not be empty")
+        if any(isinstance(value, bool) for value in raw_values):
+            return _error("INVALID_JOINT_VALUE", "values must contain finite numbers, not booleans")
+        normalized_values = [float(value) for value in raw_values]
+    except (TypeError, ValueError):
+        return _error("INVALID_JOINT_VALUE", "values must contain finite numbers")
+    if any(not math.isfinite(value) for value in normalized_values):
+        return _error("INVALID_JOINT_VALUE", "values must contain finite numbers")
+
+    try:
+        info = adapter.get_robot_joint_info(prim_path)
+        available_names = list(info.get("joint_names") or [])
+        if not available_names:
+            return _error("JOINT_STATE_UNAVAILABLE", f"No articulation DOFs found at {prim_path}")
+        selected, error = _resolve_joint_indices(available_names, joint_names=joint_names, joint_indices=joint_indices)
+        if error:
+            return error
+        assert selected is not None
+        if len(normalized_values) != len(selected):
+            return _error(
+                "JOINT_VALUE_COUNT_MISMATCH",
+                f"Received {len(normalized_values)} values for {len(selected)} selected joints",
+            )
+
+        adapter.set_joint_command(prim_path, normalized_mode, normalized_values, selected)
+        try:
+            raw_state = adapter.get_joint_state(prim_path)
+            readback = _selected_joint_state(raw_state, selected)
+        except Exception as exc:
+            return {
+                "status": "partial",
+                "code": "JOINT_COMMAND_READBACK_FAILED",
+                "message": f"Joint command was applied, but read-back failed: {exc}",
+                "applied": True,
+                "prim_path": prim_path,
+                "mode": normalized_mode,
+                "values": normalized_values,
+                "joint_indices": selected,
+                "joint_names": [available_names[index] for index in selected],
+            }
+        return {
+            "status": "success",
+            "message": f"Applied {normalized_mode} command to {len(selected)} joint(s) on {prim_path}",
+            "applied": True,
+            "prim_path": prim_path,
+            "mode": normalized_mode,
+            "values": normalized_values,
+            "joint_indices": selected,
+            "joint_names": [available_names[index] for index in selected],
+            "readback": readback,
+        }
+    except NotImplementedError as exc:
+        return {
+            "status": "unsupported",
+            "code": "JOINT_COMMAND_UNSUPPORTED",
+            "message": str(exc),
+            "applied": False,
+        }
+    except Exception as exc:
+        return _error("JOINT_COMMAND_FAILED", str(exc))
+
+
+_DRIVE_NUMERIC_FIELDS = ("stiffness", "damping", "max_force", "max_velocity")
+_DRIVE_TYPES = {"force", "acceleration"}
+_DRIVE_MIN, _FLOAT32_MAX = LIMITS["joint_drive"]
+
+
+def _selected_drive_config(raw_config: Dict[str, Any], selected_indices: Sequence[int]) -> Dict[str, Any]:
+    joints = list(raw_config.get("joints") or [])
+    by_index = {joint.get("index"): joint for joint in joints}
+    missing = [index for index in selected_indices if index not in by_index]
+    if missing:
+        raise ValueError(f"Drive read-back is missing DOF indices: {missing}")
+    return {
+        "prim_path": raw_config.get("prim_path"),
+        "joint_count": raw_config.get("joint_count", len(joints)),
+        "selection_count": len(selected_indices),
+        "joints": [by_index[index] for index in selected_indices],
+    }
+
+
+def set_joint_drive_config(
+    adapter: IsaacAdapterBase,
+    prim_path: Optional[str] = None,
+    stiffness: Optional[float] = None,
+    damping: Optional[float] = None,
+    max_force: Optional[float] = None,
+    max_velocity: Optional[float] = None,
+    drive_type: Optional[str] = None,
+    joint_names: Optional[Sequence[str]] = None,
+    joint_indices: Optional[Sequence[int]] = None,
+) -> Dict[str, Any]:
+    if not prim_path:
+        return _error("INVALID_ARGUMENT", "prim_path is required")
+
+    raw_config = {
+        "stiffness": stiffness,
+        "damping": damping,
+        "max_force": max_force,
+        "max_velocity": max_velocity,
+        "drive_type": drive_type,
+    }
+    if all(value is None for value in raw_config.values()):
+        return _error("EMPTY_JOINT_DRIVE_CONFIG", "At least one drive configuration field is required")
+
+    config: Dict[str, Any] = {}
+    for field in _DRIVE_NUMERIC_FIELDS:
+        value = raw_config[field]
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            return _error("INVALID_JOINT_DRIVE_VALUE", f"{field} must be a finite non-negative number")
+        try:
+            normalized = float(value)
+        except (TypeError, ValueError):
+            return _error("INVALID_JOINT_DRIVE_VALUE", f"{field} must be a finite non-negative number")
+        if not math.isfinite(normalized) or normalized < _DRIVE_MIN or normalized > _FLOAT32_MAX:
+            return _error(
+                "INVALID_JOINT_DRIVE_VALUE",
+                f"{field} must be a finite number in the range 0..{_FLOAT32_MAX}",
+            )
+        config[field] = normalized
+
+    if drive_type is not None:
+        normalized_drive_type = str(drive_type).strip().lower()
+        if normalized_drive_type not in _DRIVE_TYPES:
+            return _error("INVALID_JOINT_DRIVE_TYPE", f"drive_type must be one of {sorted(_DRIVE_TYPES)}")
+        config["drive_type"] = normalized_drive_type
+
+    try:
+        simulation_state = adapter.get_simulation_state()
+        timeline_state = str(simulation_state.get("timeline_state", "unknown")).lower()
+        if timeline_state != "stopped":
+            return _error(
+                "JOINT_DRIVE_TIMELINE_ACTIVE",
+                f"Drive configuration requires a stopped timeline; current state is {timeline_state}",
+            )
+        engine = str(simulation_state.get("engine", "unknown")).lower()
+        if engine == "newton" and "max_velocity" in config:
+            return {
+                "status": "unsupported",
+                "code": "JOINT_DRIVE_FIELD_UNSUPPORTED",
+                "message": "max_velocity uses PhysxJointAPI and is unavailable under Newton",
+                "applied": False,
+            }
+
+        info = adapter.get_robot_joint_info(prim_path)
+        available_names = list(info.get("joint_names") or [])
+        if not available_names:
+            return _error("JOINT_STATE_UNAVAILABLE", f"No articulation DOFs found at {prim_path}")
+        selected, error = _resolve_joint_indices(
+            available_names,
+            joint_names=joint_names,
+            joint_indices=joint_indices,
+        )
+        if error:
+            return error
+        assert selected is not None
+
+        adapter.set_joint_drive_config(prim_path, config, selected)
+        try:
+            readback = _selected_drive_config(adapter.get_joint_drive_config(prim_path), selected)
+        except Exception as exc:
+            return {
+                "status": "partial",
+                "code": "JOINT_DRIVE_READBACK_FAILED",
+                "message": f"Drive configuration was applied, but read-back failed: {exc}",
+                "applied": True,
+                "prim_path": prim_path,
+                "config": config,
+                "joint_indices": selected,
+                "joint_names": [available_names[index] for index in selected],
+            }
+        return {
+            "status": "success",
+            "message": f"Updated drive configuration on {len(selected)} joint(s) at {prim_path}",
+            "applied": True,
+            "prim_path": prim_path,
+            "config": config,
+            "joint_indices": selected,
+            "joint_names": [available_names[index] for index in selected],
+            "readback": readback,
+        }
+    except NotImplementedError as exc:
+        return {
+            "status": "unsupported",
+            "code": "JOINT_DRIVE_CONFIG_UNSUPPORTED",
+            "message": str(exc),
+            "applied": False,
+        }
+    except JointDriveConfigApplyError as exc:
+        if exc.rollback_succeeded:
+            return _error("JOINT_DRIVE_CONFIG_FAILED", str(exc))
+        return {
+            "status": "partial",
+            "code": "JOINT_DRIVE_ROLLBACK_FAILED",
+            "message": str(exc),
+            "applied": None,
+            "rollback_succeeded": False,
+        }
+    except Exception as exc:
+        return _error("JOINT_DRIVE_CONFIG_FAILED", str(exc))

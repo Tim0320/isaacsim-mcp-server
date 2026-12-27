@@ -1,0 +1,27 @@
+{
+  "tool": "spawn_nvidia_asset",
+  "verified_at": "2026-12-21",
+  "runtime": {
+    "adapter": "IsaacAdapterV6",
+    "isaac_sim_version": "6.0.1-rc.7"
+  },
+  "asset_key": "blue_crate",
+  "prim_path": "/World/MCP_Live_982277c39a284ce3b2bf5952ee16f35f/Asset",
+  "absent_before": "63b25ae6-e0d0-4117-ba84-0ccf2ae64540",
+  "spawn_command_id": "adfea40d-8530-40cf-ac8e-9f3d35955ac9",
+  "readback_command_id": "793f6a98-a13d-453a-a30e-233e19f6f942",
+  "geometry_path": "/World/MCP_Live_982277c39a284ce3b2bf5952ee16f35f/Asset/Geometry",
+  "composition_command_id": "94921b18-b596-4930-91a6-8d997dfdf8f1",
+  "loaded_arcs": [
+    "payload",
+    "reference"
+  ],
+  "delete_command_id": "67d6d968-b2e0-4f12-9d52-a75c7493eb26",
+  "absent_after": "84fb76be-b178-4fd1-b113-7899c7b7ab48",
+  "kit_errors": 0,
+  "steps_sha256": "f21ccd9191e0af83986b240d643efd2c14d5ff433ebe3784977c229683631fff",
+  "frames_sha256": [
+    "d633a53ba6f3a3050a15f1e0df150adda854b53d54dbfd93a2cf92ab40293fc5",
+    "65cb0253468d721c56c3c4c015590299413ce5fc180861478d8eb97bf0d64672"
+  ]
+}

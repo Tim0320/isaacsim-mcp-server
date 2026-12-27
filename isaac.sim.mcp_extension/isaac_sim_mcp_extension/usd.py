@@ -23,6 +23,7 @@
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import carb
@@ -31,6 +32,8 @@ import omni.usd
 import requests
 from isaacsim.core.utils.stage import add_reference_to_stage
 from pxr import Gf, Sdf, UsdGeom, UsdShade
+
+from .provider_config import provider_settings
 
 
 class USDLoader:
@@ -45,7 +48,8 @@ class USDLoader:
         """
         self.usd_prim = None
         self.material = None
-        self.working_dir = Path(os.environ.get("USD_WORKING_DIR", "/tmp/usd"))
+        default_working_dir = Path(tempfile.gettempdir()) / "usd"
+        self.working_dir = Path(os.environ.get("USD_WORKING_DIR", default_working_dir))
         self.stage = omni.usd.get_context().get_stage()
 
     def load_usd_model(self, abs_path=None, task_id=None):
@@ -399,8 +403,8 @@ class USDLoader:
         loader = USDLoader()
 
         # Test with absolute paths
-        model_path = "/tmp/usd/cgt-20250408202506-6tdc4/output.usd"
-        texture_path = "/tmp/usd/cgt-20250408202506-6tdc4/textures/material_0.png"
+        model_path = loader.working_dir / "cgt-20250408202506-6tdc4" / "output.usd"
+        texture_path = loader.working_dir / "cgt-20250408202506-6tdc4" / "textures" / "material_0.png"
 
         try:
             # Load model
@@ -425,13 +429,11 @@ class USDLoader:
 
 class USDSearch3d:
     def __init__(self):
-        """Initialize Beaver3d with model name and API key from environment variables"""
-        self.api_key = os.environ.get("NVIDIA_API_KEY")
+        """Read the NVIDIA USD Search key in the Isaac Sim process."""
+        self.api_key = provider_settings()["NVIDIA_API_KEY"]
         self.usd_search_server = "https://ai.api.nvidia.com/v1/omniverse/nvidia/usdsearch"
         if not self.api_key:
-            raise Exception(
-                "NVIDIA_API_KEY environment variable not set, USD Search service is not available untill NVIDIA_API_KEY is set"
-            )
+            raise ValueError("Set NVIDIA_API_KEY in the Isaac Sim environment or project .env to use search_usd.")
 
     def search(self, text_prompt: str):
         # get your own NVIDIA_API_KEY from build.nvidia.com
